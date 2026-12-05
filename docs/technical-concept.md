@@ -1,6 +1,6 @@
 # GCS Wormhole | Technical concept
 
-**Decision · 5 December 2026.** Build a small benchmark for one replayable bulk stream between two Compute Engine zones in Iowa. At 1 Gbit/s of sustained application payload, the direct path costs about $4.19/hour. Two example relay VMs, 16 MiB objects and a minute of live storage model at $0.41/hour. This leaves $3.78/hour to pay for disks, control traffic, extra requests, observability and operation. At 10 Mbit/s the direct path is cheaper even before those extras. These are USD list-price estimates. No customer bill or GCP performance measurement was available.
+**Decision · 5 December 2026.** Build a small benchmark for one replayable bulk stream between two Compute Engine zones in Belgium (`europe-west1`). At 1 Gbit/s of sustained application payload, the direct path costs about $4.19/hour. Two example relay VMs, 16 MiB objects and a minute of live storage model at $0.44/hour. This leaves $3.75/hour to pay for disks, control traffic, extra requests, observability and operation. At 10 Mbit/s the direct path is cheaper even before those extras. These are USD list-price estimates. No customer bill or GCP performance measurement was available.
 
 ## Where the need exists
 
@@ -10,15 +10,15 @@ Start with asynchronous log segments, queue backfills or bulk shuffle partitions
 
 ## Verified pricing
 
-USD public list prices checked 5 December 2026. Assume private IPv4, one VPC, VMs in us-central1-a and us-central1-b, and a single-region us-central1 Standard bucket with a flat namespace. Price each direction's sent bytes once. Keep application-to-relay traffic zone-local. Reprice other locations, topologies and negotiated SKUs independently.
+USD public list prices checked 5 December 2026. Assume private IPv4, one VPC, VMs in `europe-west1-b` and `europe-west1-c`, and a single-region `europe-west1` Standard bucket with a flat namespace. Price each direction's sent bytes once. Keep application-to-relay traffic zone-local. Reprice other locations, topologies and negotiated SKUs independently.
 
 | Billable item | Rate or treatment | Source |
 | --- | --- | --- |
 | Direct VM to VM | Same zone free, different zones in the region $0.01/GiB outbound. Inbound free. | [VPC pricing](https://cloud.google.com/vpc/network-pricing) |
 | Sender VM to regional GCS, GCS to receiver VM | $0/GiB for both same-region data legs on the proposed path | [VM to Google service](https://cloud.google.com/vpc/network-pricing) · [GCS transfer within Google Cloud](https://cloud.google.com/storage/pricing#network-buckets) |
 | Single object create, payload GET, delete | $0.005/1,000 Class A creates, $0.0004/1,000 Class B reads, free ordinary deletes. LIST is Class A. | [GCS operations](https://cloud.google.com/storage/pricing#operations-pricing) |
-| Standard storage, Iowa | $0.000027397/GiB-hour, no minimum duration. Soft-deleted bytes also accrue charges. New buckets normally retain deleted objects for seven days. | [GCS storage](https://cloud.google.com/storage/pricing) · [Soft delete](https://docs.cloud.google.com/storage/docs/soft-delete) |
-| Compute planning input | Two on-demand e2-standard-4 Linux VMs at $0.13402284/hour each. The benchmark must establish their throughput. | [General-purpose VM pricing](https://cloud.google.com/products/compute/pricing/general-purpose) |
+| Standard storage, Belgium | $0.02/GiB-month (about $0.000027397/GiB-hour), no minimum duration. Soft-deleted bytes also accrue charges. New buckets normally retain deleted objects for seven days. | [GCS storage](https://cloud.google.com/storage/pricing) · [Belgium storage rates](https://costfluent.com/tools/storage/gcp/europe-west1) · [Soft delete](https://docs.cloud.google.com/storage/docs/soft-delete) |
+| Compute planning input | Two on-demand e2-standard-4 Linux VMs at $0.14743092/hour each. The benchmark must establish their throughput. | [General-purpose VM pricing](https://cloud.google.com/products/compute/pricing/general-purpose) · [Belgium USD rate](https://costfluent.com/tools/instances/gcp/e2-standard-4) |
 
 ## Break-even and sensitivity
 
@@ -31,13 +31,43 @@ Use actual GCS operation counts for retries, metadata and listing. Add control b
 
 | Sustained rate | Direct $/hour | Relay $/hour before extras | Hourly margin |
 | --- | ---: | ---: | ---: |
-| 10 Mbit/s | 0.042 | 0.269 | −0.228 |
-| 100 Mbit/s | 0.419 | 0.283 | 0.137 |
-| 1 Gbit/s | 4.191 | 0.413 | 3.778 |
+| 10 Mbit/s | 0.042 | 0.296 | −0.254 |
+| 100 Mbit/s | 0.419 | 0.309 | 0.110 |
+| 1 Gbit/s | 4.191 | 0.440 | 3.751 |
 
-Assumes F = $0.26804568/hour, S = 16 and T = 1/60. Break-even is 27.77 GiB/hour, about **66.3 Mbit/s averaged across paid VM uptime**. A stream running at 1 Gbit/s for five minutes each hour averages only 83 Mbit/s if the endpoints stay up. At 1 TiB/month the entire avoidable direct fee is $10.24, versus about $196/month for two continuously provisioned VMs alone (730 h).
+Assumes F = $0.29486184/hour, S = 16 and T = 1/60. Break-even is 30.54 GiB/hour, about **72.9 Mbit/s averaged across paid VM uptime**. A stream running at 1 Gbit/s for five minutes each hour averages only 83 Mbit/s if the endpoints stay up. At 1 TiB/month the entire avoidable direct fee is $10.24, versus about $215/month for two continuously provisioned VMs alone (730 h).
 
 With 256 KiB mean objects, requests alone cost $0.02212/GiB. At 1 MiB they cost $0.00553/GiB, and at 16 MiB $0.000346/GiB. The request-only floor is about **566 KiB/object**. A 16 MiB cap does not guarantee a 16 MiB mean. At 100 Mbit/s a single stream needs about 1.34 s to fill that object. With a 250 ms flush deadline it accumulates only about 2.98 MiB. Seven days of retained deletes adds $0.00460 per delivered GiB, even when the consumer deletes immediately. Apply any required retention policy in the model and repeat the decision.
+
+## How a batch crosses zones
+
+The solid data transfers carry the payload. Dashed messages between the relays carry only an object reference or an acknowledgement. Both VMs and the single-region Standard bucket are in `europe-west1`.
+
+```mermaid
+sequenceDiagram
+    box Zone europe-west1-b
+        participant P as Replayable source
+        participant S as Sender relay
+    end
+    participant G as Regional GCS bucket
+    box Zone europe-west1-c
+        participant R as Receiver relay
+        participant D as Destination sink
+    end
+    P->>S: Supply records and retain them for replay
+    S->>G: Upload a sealed batch
+    G-->>S: Confirm object generation
+    S-->>R: Announce key, generation, offsets and checksum
+    R->>G: Read that exact generation
+    G->>R: Return batch payload
+    R->>D: Verify and apply contiguous records
+    D-->>R: Confirm durable commit through offset
+    R-->>S: Acknowledge committed offset
+    S->>P: Advance source checkpoint
+    R->>G: Delete committed generation
+```
+
+If an acknowledgement is lost, the sender announces the batch again. The receiver checks the sink’s committed offset and can acknowledge a duplicate even after deleting the object. Only the small relay-to-relay messages incur the direct inter-zone transfer rate on this path.
 
 ## Proposed delivery contract
 
@@ -57,7 +87,7 @@ Use at-least-once transport and make sink idempotency an onboarding requirement.
 | --- | --- | --- |
 | 1. Qualify one real stream | Attribute seven representative days of inter-zone billed usage to a source and sink. Record paid uptime, bursts, replay window, acceptable p99 lag and ability to consume GCS directly. | Identified owner and enough avoidable spend to pay for compute and operation. Stop if ordinary object handoff or locality already meets the need. |
 | 2. Build the minimum path | Implement batch envelope, journal, generation-pinned reads, committed-offset acknowledgements, metrics and a sink adapter. Test restart at each write/ack boundary, duplicate descriptors, missing objects and sink unavailability. | Full input/output digest and offset sequence match after replay. Queues stay within configured bounds during an outage. |
-| 3. Compare in Iowa | Run identical direct and relay workloads in the same zones with the same encoding and sink. Sweep 10, 100 and 1,000 Mbit/s, partial/full batches, burst and idle periods. Record delivered GiB, operation counts, object size, live/deleted byte-hours, CPU, backlog and p50/p95/p99 end-to-end lag. | Match Cloud Billing export by test project, SKU and interval after charges appear. Include disks, control bytes, logging, compute and retries. Investigate any unexpected network SKU before extrapolating. |
+| 3. Compare in Belgium | Run identical direct and relay workloads in the same zones with the same encoding and sink. Sweep 10, 100 and 1,000 Mbit/s, partial/full batches, burst and idle periods. Record delivered GiB, operation counts, object size, live/deleted byte-hours, CPU, backlog and p50/p95/p99 end-to-end lag. | Match Cloud Billing export by test project, SKU and interval after charges appear. Include disks, control bytes, logging, compute and retries. Investigate any unexpected network SKU before extrapolating. |
 | 4. Decide and roll back | Proposed pilot gate is ≥30% lower all-in cost per delivered GiB at the measured workload duty cycle, p99 within the stream owner's stated budget, and zero missing or double-applied records after crash/replay. | If any gate fails, stop new batches, drain or replay from the sink watermark, then switch the producer back to direct delivery. Tear down experimental resources after accounting for retained objects. |
 
 The primary unknown is the joint distribution of object fill, duty cycle and tolerated lag. Benchmark those on the candidate stream before funding a production implementation.
